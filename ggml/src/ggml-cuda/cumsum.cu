@@ -237,7 +237,6 @@ static void cumsum_cuda(
         }
     }
 #endif // GGML_CUDA_USE_CUB
-    dim3 grid_dims(ne01, ne02, ne03);
     const auto &info = ggml_cuda_info().devices[ggml_cuda_get_device()];
     const int warp_size = info.warp_size;
     const int num_warps = (ne00 + warp_size - 1) / warp_size;
@@ -247,20 +246,29 @@ static void cumsum_cuda(
     const int warps_per_block = block_size / warp_size;
     const size_t shmem_size = (block_size + warps_per_block + 2) * sizeof(float);
 
-    if (use_cub && ne00 >= 1024) {
-        cumsum_cub_kernel<T, CUDA_CUMSUM_BLOCK_SIZE><<<grid_dims, CUDA_CUMSUM_BLOCK_SIZE, 0, stream>>>(
-            src, dst,
-            ne00, ne01, ne02, ne03,
-            nb01 / type_size, nb02 / type_size, nb03 / type_size,
-            nb1 / type_size,  nb2 / type_size,  nb3 / type_size
-        );
-    } else {
-        cumsum_kernel<<<grid_dims, block_dims, shmem_size, stream>>>(
-            src, dst,
-            ne00, ne01, ne02, ne03,
-            nb00 / type_size, nb01 / type_size, nb02 / type_size, nb03 / type_size,
-            nb0 / type_size, nb1 / type_size, nb2 / type_size, nb3 / type_size
-        );
+    constexpr int64_t max_grid_yz = 65535;
+    for (int64_t i3 = 0; i3 < ne03; i3 += max_grid_yz) {
+        for (int64_t i2 = 0; i2 < ne02; i2 += max_grid_yz) {
+            const dim3 grid_dims(ne01, std::min(ne02 - i2, max_grid_yz), std::min(ne03 - i3, max_grid_yz));
+            const T * src_batch = src + i2 * (nb02 / type_size) + i3 * (nb03 / type_size);
+            T * dst_batch = dst + i2 * (nb2 / type_size) + i3 * (nb3 / type_size);
+
+            if (use_cub && ne00 >= 1024) {
+                cumsum_cub_kernel<T, CUDA_CUMSUM_BLOCK_SIZE><<<grid_dims, CUDA_CUMSUM_BLOCK_SIZE, 0, stream>>>(
+                    src_batch, dst_batch,
+                    ne00, ne01, grid_dims.y, grid_dims.z,
+                    nb01 / type_size, nb02 / type_size, nb03 / type_size,
+                    nb1 / type_size,  nb2 / type_size,  nb3 / type_size
+                );
+            } else {
+                cumsum_kernel<<<grid_dims, block_dims, shmem_size, stream>>>(
+                    src_batch, dst_batch,
+                    ne00, ne01, grid_dims.y, grid_dims.z,
+                    nb00 / type_size, nb01 / type_size, nb02 / type_size, nb03 / type_size,
+                    nb0 / type_size, nb1 / type_size, nb2 / type_size, nb3 / type_size
+                );
+            }
+        }
     }
 }
 
